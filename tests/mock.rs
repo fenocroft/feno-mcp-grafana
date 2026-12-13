@@ -129,24 +129,14 @@ async fn grafana_alert_transition_cursor_test() {
     let server = mock(move |request,_| {
         assert_eq!(request.uri().path(),"/grafana/api/alertmanager/grafana/api/v2/alerts");
         match requests.fetch_add(1,Ordering::Relaxed) {
-            0 | 5 | 6 => json!([]),
+            4 | 5 => json!([]),
             _ => json!([{"fingerprint":"fp_abc","startsAt":"2026-12-01T00:00:00Z",
                 "status":{"state":"active"},"labels":{"alertname":"Errors","severity":"critical"}}]),
         }
     }).await;
     let empty = json!({});
-    let firing = server
-        .poll_events("alert.firing", &empty, None, None, 10)
-        .await
-        .unwrap();
-    assert!(firing.events.is_empty());
-    let resolved = server
-        .poll_events("alert.resolved", &empty, None, None, 10)
-        .await
-        .unwrap();
-    assert!(resolved.events.is_empty());
     let first = server
-        .poll_events("alert.firing", &empty, firing.cursor.as_deref(), None, 10)
+        .poll_events("alert.firing", &empty, None, None, 10)
         .await
         .unwrap();
     assert_eq!(first.events.len(), 1);
@@ -154,6 +144,16 @@ async fn grafana_alert_transition_cursor_test() {
         first.events[0].event_id,
         "grafana:firing:fp_abc:1796083200000"
     );
+    let resolved = server
+        .poll_events("alert.resolved", &empty, None, None, 10)
+        .await
+        .unwrap();
+    assert!(resolved.events.is_empty());
+    let second = server
+        .poll_events("alert.firing", &empty, first.cursor.as_deref(), None, 10)
+        .await
+        .unwrap();
+    assert!(second.events.is_empty());
     let tracking = server
         .poll_events(
             "alert.resolved",
@@ -165,11 +165,6 @@ async fn grafana_alert_transition_cursor_test() {
         .await
         .unwrap();
     assert!(tracking.events.is_empty());
-    let second = server
-        .poll_events("alert.firing", &empty, first.cursor.as_deref(), None, 10)
-        .await
-        .unwrap();
-    assert!(second.events.is_empty());
     let third = server
         .poll_events("alert.firing", &empty, second.cursor.as_deref(), None, 10)
         .await
@@ -210,7 +205,7 @@ async fn grafana_alert_transition_cursor_test() {
             .await,
         Err(feno_plugin_sdk::events::Sep3415Error::InvalidCursor)
     ));
-    assert_eq!(calls.load(Ordering::Relaxed), 7);
+    assert_eq!(calls.load(Ordering::Relaxed), 6);
 }
 
 #[tokio::test]
@@ -373,26 +368,19 @@ async fn grafana_alert_cursor_pages_and_resolves_expired_alerts() {
     let requests = std::sync::Arc::new(AtomicUsize::new(0));
     let server = mock(move |_, _| {
         let cycle = requests.fetch_add(1, Ordering::Relaxed);
-        if cycle == 0 {
-            return json!([]);
-        }
         let alert = |fingerprint, ended| {
             json!({
-                "fingerprint":fingerprint,"startsAt":"2026-12-01T00:00:00Z",
-                "endsAt":if ended {"2026-12-01T01:00:00Z"} else {"0001-01-01T00:00:00Z"},
+                "fingerprint":fingerprint,"startsAt":"2020-12-01T00:00:00Z",
+                "endsAt":if ended {"2020-12-01T01:00:00Z"} else {"0001-01-01T00:00:00Z"},
                 "status":{"state":"active"},"labels":{"alertname":"Errors","severity":"critical"}
             })
         };
-        json!([alert("fp_a", cycle >= 4), alert("fp_b", false)])
+        json!([alert("fp_a", cycle >= 3), alert("fp_b", false)])
     })
     .await;
     let args = json!({"alertname_glob":"Err*"});
-    let baseline = server
-        .poll_events("alert.firing", &args, None, None, 1)
-        .await
-        .unwrap();
     let first = server
-        .poll_events("alert.firing", &args, baseline.cursor.as_deref(), None, 1)
+        .poll_events("alert.firing", &args, None, None, 1)
         .await
         .unwrap();
     assert!(first.has_more);

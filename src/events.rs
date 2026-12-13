@@ -151,6 +151,13 @@ impl Subscription {
 
 type Active = BTreeMap<String, u64>;
 
+#[derive(Clone, Copy)]
+enum Observation {
+    Poll,
+    StreamRefresh,
+    Webhook,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Watermark {
     epoch: String,
@@ -295,7 +302,7 @@ impl Grafana {
         cursor: Option<&str>,
         max_age_ms: Option<u64>,
         limit: usize,
-        refresh: bool,
+        observation: Observation,
     ) -> Result<EventsPollPage, Sep3415Error> {
         let previous = cursor
             .map(|cursor| {
@@ -304,7 +311,7 @@ impl Grafana {
                     .map_err(|_| Sep3415Error::InvalidCursor)
             })
             .transpose()?;
-        let snapshot = if refresh || previous.is_none() {
+        let snapshot = if !matches!(observation, Observation::Webhook) || previous.is_none() {
             Some(self.client.get::<Vec<Alert>>(ALERTS).await?)
         } else {
             None
@@ -321,20 +328,20 @@ impl Grafana {
         let current = snapshot
             .map(|snapshot| current_alerts(snapshot, &records, sub, now))
             .transpose()?;
-        let Some(mut watermark) = previous else {
-            let active: Active = current
-                .unwrap_or_default()
-                .into_iter()
-                .map(|(fp, (start, _))| (fp, start))
-                .collect();
-            let mark = Watermark {
-                epoch: self.alerts.epoch.clone(),
-                seq: head,
-                active,
-            };
-            page.cursor = Some(encode(sub, &mark, now)?);
-            return Ok(page);
-        };
+        let mut watermark = previous.unwrap_or_else(|| Watermark {
+            epoch: self.alerts.epoch.clone(),
+            // A new subscriber observes current state; it does not replay past webhooks.
+            seq: head,
+            active: if matches!(observation, Observation::Poll) {
+                Active::new()
+            } else {
+                current
+                    .iter()
+                    .flatten()
+                    .map(|(fp, (start, _))| (fp.clone(), *start))
+                    .collect()
+            },
+        });
         if watermark.epoch != self.alerts.epoch {
             // A stable key retains the Alertmanager active set; process-local webhook history is lost.
             watermark.epoch.clone_from(&self.alerts.epoch);
@@ -568,7 +575,8 @@ impl Sep3415EventSource for Grafana {
         limit: usize,
     ) -> Result<EventsPollPage, Sep3415Error> {
         let sub = self.alerts.subscribe(name, args)?;
-        self.alert_page(&sub, cursor, max_age_ms, limit, true).await
+        self.alert_page(&sub, cursor, max_age_ms, limit, Observation::Poll)
+            .await
     }
 
     async fn stream_events(
@@ -589,8 +597,13 @@ impl Sep3415EventSource for Grafana {
         let mut refresh = true;
         let mut next_refresh = tokio::time::Instant::now();
         loop {
+            let observation = if refresh {
+                Observation::StreamRefresh
+            } else {
+                Observation::Webhook
+            };
             match self
-                .alert_page(&sub, cursor.as_deref(), max_age_ms, 100, refresh)
+                .alert_page(&sub, cursor.as_deref(), max_age_ms, 100, observation)
                 .await
             {
                 Ok(page) => {

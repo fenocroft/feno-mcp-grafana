@@ -51,14 +51,20 @@ datasource-side permissions, evaluation limits, and upstream retention.
 - `alert.firing`: optional `severity`, `alertname_glob` and `label_match`.
 - `alert.resolved`: optional `alertname_glob` and `label_match`.
 
-Both support SEP-3415 `events/poll` and `events/stream`. A cursorless request
-establishes a baseline without replay. Save the returned signed cursor and
-resume with the same event and filters. Firing IDs identify a fingerprint and
-its `startsAt` in milliseconds; polling the same active alert does not emit
-it again. Resolution is detected when a tracked alert disappears, no longer
+Both support SEP-3415 `events/poll` and `events/stream`. The first
+`alert.firing` poll reports currently active matching alerts (subject to the
+page limit and `maxAgeMs`). The first `alert.resolved` poll records active
+alerts so later polls can detect when they resolve. A new stream establishes
+a baseline without replay. Save the returned signed cursor and resume with
+the same event and filters. Firing IDs identify a fingerprint and its
+`startsAt` in milliseconds; polling the same active alert does not emit it
+again. Resolution is detected when a tracked alert disappears, no longer
 reports `active`, or passes its `endsAt`. An inferred resolution has a
 fingerprint and original start time; a webhook can also carry alert metadata.
 Narrow the filter if more than 128 active alerts match a subscription.
+
+The pinned SDK v0.1.0 currently suppresses occurrences on cursorless
+`events/poll` responses over stdio, including the first `alert.firing` page.
 
 Without webhooks, streams refresh Alertmanager every 30 seconds; an alert
 that fires and resolves between observations can go unseen. To receive
