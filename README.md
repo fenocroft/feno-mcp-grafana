@@ -63,9 +63,6 @@ reports `active`, or passes its `endsAt`. An inferred resolution has a
 fingerprint and original start time; a webhook can also carry alert metadata.
 Narrow the filter if more than 128 active alerts match a subscription.
 
-The pinned SDK v0.1.0 currently suppresses occurrences on cursorless
-`events/poll` responses over stdio, including the first `alert.firing` page.
-
 Without webhooks, streams refresh Alertmanager every 30 seconds; an alert
 that fires and resolves between observations can go unseen. To receive
 updates immediately, point a Grafana Unified Alerting webhook contact point at
@@ -87,7 +84,8 @@ updates immediately, point a Grafana Unified Alerting webhook contact point at
 ## Verify and package
 
 `CARGO_BUILD_JOBS=3 cargo test --locked` exercises mock Grafana endpoints,
-dashboard compression, high-cardinality queries, webhook authentication and
-stdio events, alert cursors, and the SDK schema budget. CI also verifies the
-920-token release budget and static musl binary. The shared release workflow
+dashboard compression, high-cardinality queries, webhook authentication,
+first-poll firing, deduplication and resolution over stdio, and the SDK schema
+budget. CI also verifies the 920-token release budget and static musl binary.
+The shared release workflow
 builds `.deb`, `.rpm` and `.tar.zst` artifacts for Linux amd64 and arm64.

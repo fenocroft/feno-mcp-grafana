@@ -549,6 +549,10 @@ impl<'a> Change<'a> {
 
 #[async_trait]
 impl Sep3415EventSource for Grafana {
+    fn emit_bootstrap_events(&self) -> bool {
+        true
+    }
+
     fn descriptors(&self) -> Vec<EventDescriptor> {
         [FIRING,RESOLVED].into_iter().map(|name| {
             let firing = name == FIRING;

@@ -2,7 +2,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use axum::{Router, extract::Request, routing::any};
 use feno_mcp_grafana::Grafana;
-use feno_plugin_sdk::{ToolPlugin, events::Sep3415EventSource, testing::assert_token_budget};
+use feno_plugin_sdk::{
+    ToolPlugin,
+    events::{EventsPollPage, JSONRPC_INVALID_CURSOR, Sep3415EventSource},
+    testing::{StdioHarness, assert_token_budget, spawn_tools_events},
+};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
@@ -134,78 +138,83 @@ async fn grafana_alert_transition_cursor_test() {
                 "status":{"state":"active"},"labels":{"alertname":"Errors","severity":"critical"}}]),
         }
     }).await;
-    let empty = json!({});
-    let first = server
-        .poll_events("alert.firing", &empty, None, None, 10)
-        .await
-        .unwrap();
+    let mut mcp = spawn_tools_events(server);
+    mcp.initialize().await.unwrap();
+    let mut poll = async |name, cursor: Option<&str>| {
+        poll_rpc(&mut mcp, name, json!({}), cursor).await.unwrap()
+    };
+
+    // Cycle 1: Grafana is already firing on the first cursorless events/poll.
+    let first = poll("alert.firing", None).await;
     assert_eq!(first.events.len(), 1);
     assert_eq!(
         first.events[0].event_id,
         "grafana:firing:fp_abc:1796083200000"
     );
-    let resolved = server
-        .poll_events("alert.resolved", &empty, None, None, 10)
-        .await
-        .unwrap();
+    let resolved = poll("alert.resolved", None).await;
     assert!(resolved.events.is_empty());
-    let second = server
-        .poll_events("alert.firing", &empty, first.cursor.as_deref(), None, 10)
-        .await
-        .unwrap();
+
+    // Cycle 2: the same fingerprint and start time produce no duplicate.
+    let second = poll("alert.firing", first.cursor.as_deref()).await;
     assert!(second.events.is_empty());
-    let tracking = server
-        .poll_events(
-            "alert.resolved",
-            &empty,
-            resolved.cursor.as_deref(),
-            None,
-            10,
-        )
-        .await
-        .unwrap();
+    let tracking = poll("alert.resolved", resolved.cursor.as_deref()).await;
     assert!(tracking.events.is_empty());
-    let third = server
-        .poll_events("alert.firing", &empty, second.cursor.as_deref(), None, 10)
-        .await
-        .unwrap();
+
+    // Cycle 3: the fingerprint disappears; only the resolution subscription emits.
+    let third = poll("alert.firing", second.cursor.as_deref()).await;
     assert!(third.events.is_empty());
-    let third = server
-        .poll_events(
-            "alert.resolved",
-            &empty,
-            tracking.cursor.as_deref(),
-            None,
-            10,
-        )
-        .await
-        .unwrap();
+    let third = poll("alert.resolved", tracking.cursor.as_deref()).await;
     assert_eq!(third.events.len(), 1);
     assert_eq!(
         third.events[0].event_id,
         "grafana:resolved:fp_abc:1796083200000"
     );
-    assert!(matches!(
-        server
-            .poll_events(
-                "alert.resolved",
-                &json!({"alertname_glob":"Errors"}),
-                third.cursor.as_deref(),
-                None,
-                10
-            )
-            .await,
-        Err(feno_plugin_sdk::events::Sep3415Error::InvalidCursor)
-    ));
+    assert_eq!(
+        poll_rpc(
+            &mut mcp,
+            "alert.resolved",
+            json!({"alertname_glob":"Errors"}),
+            third.cursor.as_deref()
+        )
+        .await
+        .unwrap_err(),
+        i64::from(JSONRPC_INVALID_CURSOR)
+    );
     let mut tampered = third.cursor.unwrap();
     tampered.push('x');
-    assert!(matches!(
-        server
-            .poll_events("alert.resolved", &empty, Some(&tampered), None, 10)
-            .await,
-        Err(feno_plugin_sdk::events::Sep3415Error::InvalidCursor)
-    ));
+    assert_eq!(
+        poll_rpc(&mut mcp, "alert.resolved", json!({}), Some(&tampered))
+            .await
+            .unwrap_err(),
+        i64::from(JSONRPC_INVALID_CURSOR)
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 6);
+    mcp.shutdown().await.unwrap();
+}
+
+async fn poll_rpc(
+    mcp: &mut StdioHarness,
+    name: &str,
+    arguments: Value,
+    cursor: Option<&str>,
+) -> Result<EventsPollPage, i64> {
+    let mut params = json!({"name":name,"arguments":arguments,"limit":10});
+    if let Some(cursor) = cursor {
+        params["cursor"] = json!(cursor);
+    }
+    mcp.send(&json!({"jsonrpc":"2.0","id":1,"method":"events/poll","params":params}))
+        .await
+        .unwrap();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(3), mcp.recv())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    assert_eq!(response["id"], 1);
+    if let Some(code) = response["error"]["code"].as_i64() {
+        return Err(code);
+    }
+    Ok(serde_json::from_value(response["result"].clone()).unwrap())
 }
 
 #[tokio::test]
