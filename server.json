@@ -1,0 +1,10 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "dev.fenocroft/feno-mcp-grafana",
+  "description": "Bounded Grafana metrics and logs, dashboard queries, and alert transitions.",
+  "version": "0.1.0",
+  "repository": {
+    "url": "https://github.com/fenocroft/feno-mcp-grafana",
+    "source": "github"
+  }
+}

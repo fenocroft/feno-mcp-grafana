@@ -1,0 +1,23 @@
+[package]
+name = "feno-mcp-grafana"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+feno-plugin-sdk = { git = "https://github.com/fenocroft/feno-plugin-sdk.git", tag = "v0.1.1" }
+futures-util = "0.3"
+getrandom = "0.4"
+globset = "0.4"
+hex = "0.4"
+hmac = "0.12"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+time = { version = "0.3", features = ["formatting", "parsing"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
